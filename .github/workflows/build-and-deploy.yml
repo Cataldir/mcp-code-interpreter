@@ -1,0 +1,83 @@
+name: build-and-deploy
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+      - '.gitignore'
+      - 'LICENSE'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Image tag to publish (defaults to commit SHA).'
+        required: false
+        type: string
+
+concurrency:
+  group: build-and-deploy-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    name: Build image and update Container App
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write
+      contents: read
+    environment: production
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Resolve image tag
+        id: tag
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            echo "value=${{ inputs.tag }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "value=${GITHUB_SHA::12}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build and push image (ACR Tasks)
+        env:
+          REGISTRY: ${{ secrets.AZURE_CONTAINER_REGISTRY }}
+          IMAGE_NAME: mcp-code-interpreter
+          IMAGE_TAG: ${{ steps.tag.outputs.value }}
+        run: |
+          az acr build \
+            --registry "$REGISTRY" \
+            --image "$IMAGE_NAME:$IMAGE_TAG" \
+            --image "$IMAGE_NAME:latest" \
+            --file Dockerfile \
+            .
+
+      - name: Update Container App revision
+        env:
+          RG: ${{ secrets.AZURE_RESOURCE_GROUP }}
+          APP_NAME: ${{ secrets.AZURE_CONTAINER_APP_NAME }}
+          REGISTRY: ${{ secrets.AZURE_CONTAINER_REGISTRY }}
+          IMAGE_NAME: mcp-code-interpreter
+          IMAGE_TAG: ${{ steps.tag.outputs.value }}
+        run: |
+          az containerapp update \
+            --resource-group "$RG" \
+            --name "$APP_NAME" \
+            --image "${REGISTRY}.azurecr.io/${IMAGE_NAME}:${IMAGE_TAG}"
+
+      - name: Print ingress FQDN
+        env:
+          RG: ${{ secrets.AZURE_RESOURCE_GROUP }}
+          APP_NAME: ${{ secrets.AZURE_CONTAINER_APP_NAME }}
+        run: |
+          FQDN=$(az containerapp show -g "$RG" -n "$APP_NAME" --query properties.configuration.ingress.fqdn -o tsv)
+          echo "MCP endpoint: https://${FQDN}/mcp"

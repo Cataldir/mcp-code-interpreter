@@ -1,0 +1,58 @@
+[project]
+name = "mcp-code-interpreter"
+version = "0.1.0"
+description = "Sandboxed Python code interpreter exposed as an MCP server, deployable to Azure Container Apps."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Ricardo Cataldi" }]
+requires-python = ">=3.12"
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    "mcp[cli]>=1.27.0",
+    "uvicorn[standard]>=0.30",
+    "starlette>=0.40",
+    "pydantic>=2.7",
+    "jupyter_client>=8.6",
+    "ipykernel>=6.29",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.23",
+    "ruff>=0.6",
+    "mypy>=1.10",
+    "httpx>=0.27",
+]
+
+[project.scripts]
+mcp-code-interpreter = "mcp_code_interpreter.server:main"
+
+[project.urls]
+Homepage = "https://github.com/Cataldir/mcp-code-interpreter"
+Issues = "https://github.com/Cataldir/mcp-code-interpreter/issues"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/mcp_code_interpreter"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
+# Allow assert in tests; sandbox intentionally invokes subprocess.
+ignore = ["S101", "S603"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
