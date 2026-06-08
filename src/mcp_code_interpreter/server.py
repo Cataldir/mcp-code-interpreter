@@ -42,6 +42,7 @@ from starlette.routing import Mount, Route
 
 from .config import SandboxConfig, ServerConfig
 from .kernel import KernelSessionManager
+from .middleware import BackendAuthMiddleware
 from .sandbox import Sandbox
 
 
@@ -198,6 +199,7 @@ def build_asgi_app() -> Starlette:
     """Build the production ASGI app: MCP at ``/mcp``, health at ``/healthz``."""
 
     mcp, kernels = build_server()
+    sandbox_cfg = SandboxConfig.from_env()
 
     async def healthz(_request: Request) -> JSONResponse:
         return JSONResponse({"status": "ok"})
@@ -211,13 +213,20 @@ def build_asgi_app() -> Starlette:
                 if kernels is not None:
                     await kernels.shutdown_all()
 
-    return Starlette(
+    app = Starlette(
         routes=[
             Route("/healthz", healthz, methods=["GET"]),
             Mount("/", app=mcp.streamable_http_app()),
         ],
         lifespan=lifespan,
     )
+
+    # Wrap with backend-auth enforcement when a shared secret is configured.
+    # The middleware is a no-op when the token is empty, so local dev and
+    # gateway-less deployments keep working unchanged.
+    if sandbox_cfg.backend_auth_token:
+        return BackendAuthMiddleware(app, sandbox_cfg.backend_auth_token)  # type: ignore[return-value]
+    return app
 
 
 def main() -> None:

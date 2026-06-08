@@ -31,6 +31,8 @@ jobs:
           ruff check .
 
       - name: Pytest
+        env:
+          PYTHONPATH: src
         run: |
           source .venv/bin/activate
           pytest -x --tb=short

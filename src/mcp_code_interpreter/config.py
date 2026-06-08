@@ -52,6 +52,10 @@ class SandboxConfig:
     max_kernel_sessions: int
     # Kernel idle TTL in seconds; sessions older than this are reaped.
     kernel_idle_ttl_seconds: int
+    # Shared secret an upstream gateway must inject as X-Backend-Auth.
+    # Empty disables backend-auth enforcement (suitable for local dev and
+    # for deployments without an APIM/Cloudflare front-end).
+    backend_auth_token: str
 
     @classmethod
     def from_env(cls) -> "SandboxConfig":
@@ -74,6 +78,7 @@ class SandboxConfig:
             kernel_idle_ttl_seconds=_env_int(
                 "MCP_CI_KERNEL_IDLE_TTL", 900
             ),
+            backend_auth_token=os.environ.get("MCP_CI_BACKEND_AUTH_TOKEN", ""),
         )
 
 
