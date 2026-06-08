@@ -16,16 +16,19 @@ def test_sandbox_defaults(monkeypatch) -> None:
     assert cfg.cpu_seconds == 20
     assert cfg.memory_bytes == 512 * 1024 * 1024
     assert cfg.enable_kernel is True
+    assert cfg.backend_auth_token == ""
 
 
 def test_sandbox_overrides(monkeypatch) -> None:
     monkeypatch.setenv("MCP_CI_TIMEOUT_SECONDS", "7")
     monkeypatch.setenv("MCP_CI_MEMORY_BYTES", "12345")
     monkeypatch.setenv("MCP_CI_ENABLE_KERNEL", "false")
+    monkeypatch.setenv("MCP_CI_BACKEND_AUTH_TOKEN", "abc123")
     cfg = SandboxConfig.from_env()
     assert cfg.timeout_seconds == 7
     assert cfg.memory_bytes == 12345
     assert cfg.enable_kernel is False
+    assert cfg.backend_auth_token == "abc123"
 
 
 def test_server_defaults(monkeypatch) -> None:

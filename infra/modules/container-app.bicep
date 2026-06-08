@@ -47,6 +47,24 @@ param sandboxTimeoutSeconds int = 30
 @description('Whether the stateful kernel tool is enabled.')
 param enableKernel bool = true
 
+@description('Shared secret that an upstream gateway (APIM) injects as X-Backend-Auth. When non-empty, the server enforces it via ASGI middleware.')
+@secure()
+param backendAuthToken string = ''
+
+var secrets = empty(backendAuthToken) ? [] : [
+  {
+    name: 'backend-auth-token'
+    value: backendAuthToken
+  }
+]
+
+var backendAuthEnv = empty(backendAuthToken) ? [] : [
+  {
+    name: 'MCP_CI_BACKEND_AUTH_TOKEN'
+    secretRef: 'backend-auth-token'
+  }
+]
+
 resource app 'Microsoft.App/containerApps@2024-03-01' = {
   name: name
   location: location
@@ -62,6 +80,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
     workloadProfileName: 'Consumption'
     configuration: {
       activeRevisionsMode: 'Single'
+      secrets: secrets
       ingress: {
         external: true
         targetPort: targetPort
@@ -98,7 +117,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
             cpu: json(cpu)
             memory: memory
           }
-          env: [
+          env: concat([
             {
               name: 'MCP_CI_HOST'
               value: '0.0.0.0'
@@ -123,7 +142,7 @@ resource app 'Microsoft.App/containerApps@2024-03-01' = {
               name: 'AZURE_CLIENT_ID'
               value: userAssignedIdentityClientId
             }
-          ]
+          ], backendAuthEnv)
           probes: [
             {
               type: 'Liveness'

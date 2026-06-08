@@ -106,6 +106,79 @@ All knobs are environment variables, prefixed `MCP_CI_`. Defaults are conservati
 | `MCP_CI_ENABLE_KERNEL` | `true` | Register the stateful kernel tools. |
 | `MCP_CI_MAX_SESSIONS` | `8` | Concurrent kernel sessions cap. |
 | `MCP_CI_KERNEL_IDLE_TTL` | `900` | Idle kernel reap window (seconds). |
+| `MCP_CI_BACKEND_AUTH_TOKEN` | _(unset)_ | When set, every HTTP request (except `/healthz`) must carry `X-Backend-Auth: <token>`. The Bicep `deployApim=true` path wires this end-to-end. |
+
+---
+
+## Fronting with Azure APIM (AI Gateway)
+
+The server is designed to run **adaptable to the Azure API Management AI Gateway layer**. Two deployment shapes are supported, both from the same Bicep:
+
+### Mode A — Direct (default)
+
+```bash
+azd up
+```
+
+Container App is reachable on its public FQDN. No auth, no rate limit. Good for local trials, dev sandboxes, and quick demos.
+
+### Mode B — Behind APIM AI Gateway
+
+```bash
+azd env set DEPLOY_APIM true
+azd env set APIM_PUBLISHER_EMAIL "you@example.com"
+azd env set APIM_PUBLISHER_NAME "Your Org"
+azd up
+```
+
+(or edit [`infra/main.bicepparam`](infra/main.bicepparam) to set `deployApim = true`.)
+
+What that adds:
+
+- An **APIM service** (Consumption SKU by default; switch to `StandardV2` for production) with a system-assigned managed identity.
+- An **MCP Code Interpreter API** with operations for `POST /mcp`, `GET /mcp`, `DELETE /mcp` (the three verbs streamable HTTP uses).
+- A policy applied at the API scope:
+  - `set-backend-service` forwards to the Container App's HTTPS FQDN.
+  - `set-header` injects `X-Backend-Auth` carrying a shared secret known only to APIM and the server.
+  - `rate-limit-by-key` (60 calls / 60s by default) keyed on subscription key (or caller IP if no subscription).
+  - `quota-by-key` (10 000 calls / 30 days by default).
+  - `forward-request buffer-response="false" timeout="600"` so SSE streams from `GET /mcp` flow through without buffering.
+- A **product + subscription** so callers get an `Ocp-Apim-Subscription-Key` to authenticate.
+- The Container App receives the same shared secret as a **Container Apps secret** and exposes it through `MCP_CI_BACKEND_AUTH_TOKEN`. The ASGI [`BackendAuthMiddleware`](src/mcp_code_interpreter/middleware.py) rejects every request that doesn't carry the matching header (constant-time comparison via `hmac.compare_digest`). `GET /healthz` is the only exception.
+
+After `azd up` the outputs include both endpoints:
+
+```
+mcpEndpoint:        https://<aca-fqdn>/mcp              # direct, but now requires X-Backend-Auth
+apimMcpEndpoint:    https://<apim>.azure-api.net/mcp/mcp # gateway, requires Ocp-Apim-Subscription-Key
+```
+
+Call it like this:
+
+```bash
+SUB_KEY=$(az apim subscription show \
+  --resource-group "$RG" \
+  --service-name "$APIM_NAME" \
+  --sid mcp-default \
+  --query primaryKey -o tsv)
+
+curl -X POST https://<apim>.azure-api.net/mcp/mcp \
+  -H "Ocp-Apim-Subscription-Key: $SUB_KEY" \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{...}}'
+```
+
+### Extending the gateway
+
+The policy ships with the rate-limit / quota / backend-auth essentials. Layer in additional **AI Gateway policies** by editing [`infra/modules/mcp-api.bicep`](infra/modules/mcp-api.bicep):
+
+- `validate-jwt` — require Entra ID tokens instead of (or alongside) subscription keys.
+- `llm-content-safety` — scan the `code` payload through Azure AI Content Safety before it reaches the sandbox.
+- `ip-filter` — restrict access to known caller ranges.
+- Diagnostic settings to an Application Insights instance for token-level observability.
+
+The Container App keeps a public ingress in Mode B because Consumption-tier APIM does not have stable outbound IPs. The `X-Backend-Auth` enforcement is the **defence-in-depth** that makes "APIM-only" a real constraint. For stricter isolation, move to `StandardV2` APIM in a VNet, swap the Container App ingress to `internal`, and put both in the same VNet — the same Bicep with two-line changes.
 
 ---
 
@@ -166,8 +239,7 @@ And configure the federated credential on the app registration with `repo:Catald
 - **Process group.** Children run in their own `setsid()` group so `kill` from the parent reaches the whole tree on timeout.
 - **No shell.** Code is written to a file and executed with `python -I -B`. The interpreter runs in isolated mode and ignores user site-packages.
 - **No long-lived secrets.** The Container App pulls images using its User-Assigned Managed Identity. CI authenticates with OIDC federation.
-
-If you intend to expose the endpoint publicly, put it behind an **MCP gateway** (Azure API Management with the AI Gateway policies, Cloudflare, etc.) and add auth and rate limiting at the gateway layer.
+- **Gateway enforcement.** Setting `MCP_CI_BACKEND_AUTH_TOKEN` (automatic when `deployApim=true`) makes the ASGI middleware reject every request without a matching `X-Backend-Auth` header, even on the Container App's direct FQDN. The APIM AI Gateway in [Mode B](#mode-b--behind-apim-ai-gateway) layers JWT validation, rate limiting, quotas, and content safety on top.
 
 ---
 

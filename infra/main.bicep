@@ -36,6 +36,32 @@ param sandboxTimeoutSeconds int = 30
 @description('Whether the stateful kernel tool is enabled.')
 param enableKernel bool = true
 
+@description('Deploy Azure API Management in front of the Container App as the AI Gateway.')
+param deployApim bool = false
+
+@allowed([
+  'Consumption'
+  'Developer'
+  'BasicV2'
+  'StandardV2'
+])
+@description('APIM SKU. Only used when deployApim is true. Consumption is serverless and cheapest.')
+param apimSku string = 'Consumption'
+
+@description('Publisher e-mail shown in the APIM developer portal.')
+param apimPublisherEmail string = 'admin@example.com'
+
+@description('Publisher display name shown in the APIM developer portal.')
+param apimPublisherName string = 'MCP Code Interpreter'
+
+@description('Shared secret APIM injects as X-Backend-Auth so the container rejects calls that bypass the gateway. Leave empty to auto-generate.')
+@secure()
+param backendAuthToken string = ''
+
+var effectiveBackendAuthToken = deployApim
+  ? (empty(backendAuthToken) ? uniqueString(resourceGroup().id, 'mcp-backend-auth', namePrefix) : backendAuthToken)
+  : ''
+
 var tags = {
   application: 'mcp-code-interpreter'
   environment: environment
@@ -48,6 +74,7 @@ var lawName = '${namePrefix}-law-${uniq}'
 var envName = '${namePrefix}-env-${uniq}'
 var identityName = '${namePrefix}-id-${uniq}'
 var appName = '${namePrefix}-app-${uniq}'
+var apimName = take('${namePrefix}-apim-${uniq}', 50)
 
 // Use the registry's own login server by default so the placeholder image
 // references something that exists after `azd up`. The first deployment uses
@@ -124,6 +151,30 @@ module app 'modules/container-app.bicep' = {
     memory: memory
     sandboxTimeoutSeconds: sandboxTimeoutSeconds
     enableKernel: enableKernel
+    backendAuthToken: effectiveBackendAuthToken
+  }
+}
+
+// ---- Optional APIM AI Gateway in front of the Container App ----
+
+module apim 'modules/apim.bicep' = if (deployApim) {
+  name: 'apim'
+  params: {
+    name: apimName
+    location: location
+    tags: tags
+    sku: apimSku
+    publisherEmail: apimPublisherEmail
+    publisherName: apimPublisherName
+  }
+}
+
+module mcpApi 'modules/mcp-api.bicep' = if (deployApim) {
+  name: 'mcp-api'
+  params: {
+    apimName: apim!.outputs.name
+    backendFqdn: app.outputs.fqdn
+    backendAuthToken: effectiveBackendAuthToken
   }
 }
 
@@ -134,3 +185,6 @@ output containerRegistryName string = registry.outputs.name
 output managedIdentityClientId string = identity.outputs.clientId
 output resourceGroupName string = resourceGroup().name
 output mcpEndpoint string = 'https://${app.outputs.fqdn}/mcp'
+output apimDeployed bool = deployApim
+output apimGatewayUrl string = deployApim ? apim!.outputs.gatewayUrl : ''
+output apimMcpEndpoint string = deployApim ? '${apim!.outputs.gatewayUrl}/${mcpApi!.outputs.apiPath}/mcp' : ''
